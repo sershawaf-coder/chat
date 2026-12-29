@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>دردشتنا</title>
+<style>
+:root{color-scheme:light;--bg:#e8eef0;--card:#fff;--ink:#14272e;--me:#c9ebe3;--act:#0b6e69}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1e24;--card:#1b3039;--ink:#e6f0f2;--me:#175049;--act:#2aa79c}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+[hidden]{display:none!important}
+header,footer{display:flex;gap:6px;padding:8px;background:var(--card);align-items:center}
+header b{flex:1}
+button,input,.btn{font:inherit;border:0;border-radius:10px;padding:10px}
+button,.btn{background:var(--act);color:#fff}
+input{background:var(--bg);color:var(--ink);min-width:0}
+#login,#devices{margin:auto;display:flex;flex-direction:column;gap:10px;width:min(92%,340px)}
+#chat{flex:1;display:flex;flex-direction:column;min-height:0}
+#list{flex:1;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px}
+.m{max-width:80%;background:var(--card);padding:8px 10px;border-radius:14px;align-self:flex-end;overflow-wrap:anywhere}
+.m.me{background:var(--me);align-self:flex-start}
+.m img{max-width:100%;display:block;border-radius:8px}
+.m audio{max-width:100%}
+.m small{display:block;opacity:.6;font-size:11px}
+#text{flex:1}
+#call{position:fixed;inset:0;background:#000;display:flex;flex-direction:column}
+#remote{flex:1;min-height:0;width:100%}
+#local{position:absolute;width:28%;top:env(safe-area-inset-top);left:8px}
+#call div{display:flex;gap:8px;justify-content:center;padding:14px}
+</style>
+</head>
+<body>
+<div id="login">
+  <h2>دردشتنا</h2>
+  <input id="email" type="email" placeholder="الإيميل" dir="ltr">
+  <input id="pass" type="password" placeholder="كلمة السر" dir="ltr">
+  <button id="in">دخول</button>
+</div>
+
+<div id="chat" hidden>
+  <header><b>دردشتنا</b>
+    <button id="voice">📞</button><button id="video">🎥</button><button id="devBtn">الأجهزة</button>
+  </header>
+  <div id="list"></div>
+  <footer>
+    <label class="btn">📷<input id="img" type="file" accept="image/*" hidden></label>
+    <button id="rec">🎤</button>
+    <input id="text" placeholder="رسالة">
+    <button id="send">إرسال</button>
+  </footer>
+</div>
+
+<div id="devices" hidden><h3>أجهزة حسابك</h3><div id="devList"></div><button id="back">رجوع</button></div>
+
+<div id="call" hidden>
+  <video id="remote" autoplay playsinline></video>
+  <video id="local" autoplay playsinline muted></video>
+  <div><button id="answer">رد</button><button id="hang">إنهاء</button></div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script>
+// الصق إعدادات مشروعك من Firebase هون
+const config = {
+  apiKey: "AIzaSyAk0ZiwxYUHCZlzu5D7W91HiCldJHkeK14",
+  authDomain: "m2027-23576.firebaseapp.com",
+  projectId: "m2027-23576",
+  appId: "1:582467422545:web:39137eb2d198ea8172ab70"
+};
+firebase.initializeApp(config);
+const auth = firebase.auth(), db = firebase.firestore();
+const $ = id => document.getElementById(id);
+let me, stops = [];
+
+let devId = localStorage.getItem('dev');
+if (!devId) { devId = Math.random().toString(36).slice(2); localStorage.setItem('dev', devId); }
+const ua = navigator.userAgent;
+const devName = /iPhone/.test(ua) ? 'آيفون' : /Android/.test(ua) ? 'أندرويد' : /iPad/.test(ua) ? 'آيباد' : 'كمبيوتر';
+
+$('in').onclick = async () => {
+  unlockSound();
+  try {
+    const c = await auth.signInWithEmailAndPassword($('email').value.trim(), $('pass').value);
+    await db.doc(`users/${c.user.uid}/devices/${devId}`).set({name: devName, seen: Date.now()});
+    start(c.user);
+  } catch (e) { alert('ما زبط الدخول: ' + e.message); }
+};
+auth.onAuthStateChanged(async u => {
+  if (!u) return;
+  const ref = db.doc(`users/${u.uid}/devices/${devId}`);
+  if ((await ref.get()).exists) { await ref.update({seen: Date.now()}); start(u); }
+  else if (!$('pass').value) auth.signOut();
+});
+
+function start(u) {
+  if (me) return;
+  me = u; $('login').hidden = true; $('chat').hidden = false;
+  const devs = db.collection(`users/${u.uid}/devices`);
+  stops.push(devs.onSnapshot(s => {
+    if (!s.metadata.fromCache && !s.docs.some(d => d.id === devId)) return auth.signOut().then(() => location.reload());
+    $('devList').replaceChildren(...s.docs.map(d => {
+      const p = el('p', `${d.data().name}${d.id === devId ? ' (هذا الجهاز)' : ''} - آخر فتح ${new Date(d.data().seen).toLocaleString('ar')} `);
+      const b = el('button', 'إخراج'); b.onclick = () => d.ref.delete(); p.append(b); return p;
+    }));
+  }));
+  stops.push(db.collection('messages').orderBy('t').limitToLast(100).onSnapshot(s => {
+    $('list').replaceChildren(...s.docs.map(d => {
+      const m = d.data(), box = el('div'); box.className = 'm' + (m.from === me.uid ? ' me' : '');
+      if (m.type === 'text') box.append(m.body);
+      else { const x = el(m.type === 'img' ? 'img' : 'audio'); x.src = m.body; x.controls = true; box.append(x); }
+      box.append(el('small', new Date(m.t).toLocaleTimeString('ar')));
+      return box;
+    }));
+    $('list').scrollTop = $('list').scrollHeight;
+  }));
+  stops.push(callRef().onSnapshot(onCall));
+}
+const el = (tag, text) => { const e = document.createElement(tag); if (text) e.textContent = text; return e; };
+const post = (type, body) => db.collection('messages').add({from: me.uid, type, body, t: Date.now()}).catch(e => alert('ما انبعت: ' + e.message));
+
+$('send').onclick = () => { const v = $('text').value.trim(); if (v) post('text', v); $('text').value = ''; };
+$('text').onkeydown = e => { if (e.key === 'Enter') $('send').click(); };
+$('devBtn').onclick = () => { $('chat').hidden = true; $('devices').hidden = false; };
+$('back').onclick = () => { $('devices').hidden = true; $('chat').hidden = false; };
+
+// الصور: بنصغرها قبل الإرسال
+$('img').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const i = new Image(); i.src = URL.createObjectURL(f); await i.decode();
+  const k = Math.min(1, 1200 / Math.max(i.width, i.height));
+  const c = el('canvas'); c.width = i.width * k; c.height = i.height * k;
+  c.getContext('2d').drawImage(i, 0, 0, c.width, c.height);
+  post('img', c.toDataURL('image/jpeg', .7)); e.target.value = '';
+};
+
+// التسجيل الصوتي: أقصى شي 40 ثانية
+let rec;
+$('rec').onclick = async () => {
+  if (rec) return rec.stop();
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({audio: true});
+    const parts = [];
+    rec = new MediaRecorder(s, {audioBitsPerSecond: 32000});
+    rec.ondataavailable = e => parts.push(e.data);
+    const timer = setTimeout(() => rec && rec.stop(), 40000);
+    rec.onstop = () => {
+      clearTimeout(timer); s.getTracks().forEach(t => t.stop());
+      const r = new FileReader(); r.onload = () => post('audio', r.result);
+      r.readAsDataURL(new Blob(parts, {type: rec.mimeType}));
+      rec = null; $('rec').textContent = '🎤';
+    };
+    rec.start(); $('rec').textContent = '⏹';
+  } catch (e) { alert('اسمح للمايك'); }
+};
+
+// المكالمات
+const callRef = () => db.doc('calls/current');
+let pc, stream, incoming, ringer, actx;
+function unlockSound() { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); }
+document.addEventListener('click', unlockSound);
+function beep() {
+  if (!actx) return;
+  const o = actx.createOscillator(); o.frequency.value = 660; o.connect(actx.destination); o.start(); o.stop(actx.currentTime + .6);
+}
+async function setup(video) {
+  stream = await navigator.mediaDevices.getUserMedia({audio: true, video});
+  pc = new RTCPeerConnection({iceServers: [{urls: 'stun:stun.l.google.com:19302'}]});
+  stream.getTracks().forEach(t => pc.addTrack(t, stream));
+  pc.ontrack = e => $('remote').srcObject = e.streams[0];
+  $('local').srcObject = stream; $('call').hidden = false;
+}
+const gathered = () => new Promise(done => {
+  setTimeout(done, 3000);
+  pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && done();
+});
+async function dial(video) {
+  try {
+    await setup(video); $('answer').hidden = true;
+    await pc.setLocalDescription(await pc.createOffer()); await gathered();
+    await callRef().set({from: me.uid, video, t: Date.now(), offer: pc.localDescription.toJSON()});
+  } catch (e) { alert('ما زبطت المكالمة: ' + e.message); end(); }
+}
+$('voice').onclick = () => dial(false);
+$('video').onclick = () => dial(true);
+async function onCall(s) {
+  const c = s.data();
+  if (!c) { if (pc || incoming) end(); return; }
+  if (c.from !== me.uid && !c.answer && !pc && Date.now() - c.t < 60000) {
+    incoming = c; $('call').hidden = false; $('answer').hidden = false;
+    clearInterval(ringer); ringer = setInterval(beep, 1500);
+  } else if (c.from === me.uid && c.answer && pc && !pc.currentRemoteDescription) {
+    await pc.setRemoteDescription(c.answer);
+  } else if (c.answer && incoming && !pc) end(); // انرد عليها من جهاز تاني
+}
+$('answer').onclick = async () => {
+  const c = incoming; clearInterval(ringer); $('answer').hidden = true;
+  try {
+    await setup(c.video);
+    await pc.setRemoteDescription(c.offer);
+    await pc.setLocalDescription(await pc.createAnswer()); await gathered();
+    await callRef().update({answer: pc.localDescription.toJSON()});
+  } catch (e) { alert('ما زبط الرد: ' + e.message); end(); }
+};
+function end() {
+  clearInterval(ringer);
+  if (pc) pc.close();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  pc = stream = incoming = null; $('call').hidden = true;
+}
+$('hang').onclick = () => { end(); callRef().delete(); };
+</script>
+</body>
+</html>
